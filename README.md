@@ -36,15 +36,15 @@ The table shows median execution times and changes in shared hits, shared reads 
 | Exit | Meaning |
 | ---: | --- |
 | 0 | Completed with no latency regression. Review any advisory warnings. |
-| 1 | At least one scale crossed both latency thresholds. |
+| 1 | A stable latency regression or a confirmed candidate timeout. |
 | 2 | Invalid arguments, manifest, input files or report destination. |
-| 3 | Incomplete run or a control crossed the latency thresholds. Check coverage before drawing conclusions. |
+| 3 | Inconclusive timings, a failed control or an incomplete run without a confirmed timeout. |
 
 ### JSON report
 
 `--json PATH` saves a report alongside the terminal output. Use `--json -` for JSON alone on standard output. Reports use `schema_version = 1`. Inspect `status`, `coverage.completed`, `coverage.missing` and `findings` first. Even an incomplete run can contain confirmed findings from earlier scales. Configuration errors occur before a report exists.
 
-Each entry in `scales` contains the target row count. A measured `changed` trial contains medians, observed plan structures and ordered samples with the original PostgreSQL JSON plans. Optional `control` trials have the same shape. `growth` compares adjacent scales and the smallest with the largest. When any input falls below the configured floor, the entry explains why the ratio was suppressed.
+Each entry in `scales` contains the target row count. A measured `changed` trial contains medians, observed plan structures and ordered samples with the original PostgreSQL JSON plans. Optional `control` trials have the same shape. `growth` compares adjacent scales and the smallest with the largest. Each suppressed ratio gives a reason, such as tiny or unstable measurements.
 
 ### Optional thresholds
 
@@ -60,7 +60,23 @@ temp_write_blocks = 100
 growth_factor = 1.5
 min_growth_ms = 1
 min_growth_blocks = 10
+max_mad_percent = 20
+min_mad_ms = 1
 ```
+
+### Reading a noisy result
+
+A second check compares the median verdict with individual pairs. With the default six repetitions, at least four pairs must agree with that verdict. For example, if three pairs exceed both latency limits and three fall short, Crescit reports **inconclusive** even when the median crosses the limits.
+
+Crescit also measures each query's median absolute deviation (MAD), the median distance of its timings from their median. A run is noisy if either side's MAD reaches 1 ms **and** exceeds 20% of its median by default. The absolute floor prevents tiny differences on fast queries from dominating the decision. Inspect `mad_ms`, `pairs_over_threshold` and `noise_reasons` on the trial. These are practical checks for inconsistent samples. They do not provide statistical confidence bounds. Run multiple pairs to make them useful.
+
+A noisy trial or failed unchanged control returns exit code 3. The report keeps findings at other scales. Growth checks skip unstable timings and read counts. For reads the relative MAD limit applies after the minimum block count check.
+
+### Timeouts and coverage
+
+On a candidate statement timeout, Crescit rechecks the base and retries the candidate once on the same data when the remaining budget permits. If the base completes and the candidate times out again, the report records a `candidate_timeout` regression and the CLI exits 1. A transient timeout, failed baseline or insufficient budget leaves the run incomplete (exit 3). The run stops at the affected scale in either case.
+
+A confirmed timeout can have `status = "regression"` and `complete = false` together. Inspect the scale's `timeout_check` and the report's `coverage.missing` to see exactly what was observed. No latency is invented for a timed-out query.
 
 ## Benchmark a different workload
 
@@ -70,8 +86,8 @@ The [tickets example](examples/tickets/crescit.toml) compares two ways to count 
 from crescit import benchmark
 
 report = benchmark("examples/tickets/crescit.toml")
-if not report["complete"]:
-    raise RuntimeError(report["error"])
+if not report["complete"] or report["status"] == "inconclusive":
+    raise RuntimeError(report.get("error", report["findings"]))
 
 for scale in report["scales"]:
     trial = scale["changed"]
@@ -120,6 +136,14 @@ One local run produced these PostgreSQL execution times in milliseconds. Crescit
 | 1,000,000 | 0.0255 | 19.3660 | 18.749–20.226 | Parallel sequential scan | Regression |
 
 The base query used `orders_customer_idx` at every size. At one million orders it recorded a median of 4 shared block accesses (hits plus reads), compared with 5,496 for the changed query. The unchanged controls produced no alerts. Timings and the scale at which the threshold is crossed depend on the data and machine.
+
+## Reproduce the calibration
+
+Run `python scripts/calibrate.py` with Docker running. It starts 20 disposable PostgreSQL containers in sequence, ten for each direction of the order-history comparison. Every run includes an unchanged control. The forward control repeats an indexed lookup and the reverse control repeats a sequential scan.
+
+The pilot looks for no false alerts or missing controls, no incomplete runs, at least nine detections confined to the largest scale, and ten clean faster runs. It writes individual JSON reports and `results/calibration/summary.json` locally. Hardware and load can change the results. The [saved timings](tests/fixtures/order_history_ms.json) let `python -m pytest tests/test_detector.py` replay the local measurements without starting Docker.
+
+In the recorded PostgreSQL 18.6 pilot, all 10 slowdowns appeared only at one million rows, all 10 reversed comparisons passed, and all 20 controls stayed quiet. At one million rows the median difference across runs was +18.91 ms for the slowdown and −19.91 ms for the faster query. The same data appears in `results/calibration/order_history_ms.json` after a local pilot. This is one synthetic workload on one machine. The noise limits are provisional and need validation on CI runners.
 
 ## Development
 

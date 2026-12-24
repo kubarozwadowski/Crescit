@@ -40,6 +40,16 @@ def _values(scale, metric):
     return {side: trial["median_blocks"][side][READS] for side in SIDES}
 
 
+def _unstable(scale: dict, metric: str, thresholds: dict) -> bool:
+    trial = scale["changed"]
+    if metric == "latency_ms":
+        return bool(trial["noise_reasons"])
+    return any(
+        spread * 100 > thresholds["max_mad_percent"] * trial["median_blocks"][side][READS]
+        for side, spread in trial["read_mad_blocks"].items()
+    )
+
+
 def _growth(scales: list, thresholds: dict):
     pairs = list(zip(scales, scales[1:]))
     if len(scales) > 2:
@@ -53,6 +63,9 @@ def _growth(scales: list, thresholds: dict):
             item = {"from_rows": small["rows"], "rows": large["rows"], "metric": metric}
             if min(*start.values(), *end.values()) < thresholds[minimum]:
                 yield {**item, "suppressed": f"below {minimum}"}
+                continue
+            if any(_unstable(scale, metric, thresholds) for scale in (small, large)):
+                yield {**item, "suppressed": "unstable samples"}
                 continue
             base = end["base"] / start["base"]
             candidate = end["candidate"] / start["candidate"]
@@ -70,10 +83,19 @@ def finalize(report: dict) -> dict:
         "missing": [n for n in report["requested_scales"] if n not in covered],
     }
     findings = []
+    for scale in report["scales"]:
+        check = scale.get("timeout_check", {})
+        if check.get("candidate_timeouts") == 2 and check.get("base_recheck") == "completed":
+            findings.append(
+                {"rows": scale["rows"], "level": "regression", "rule": "candidate_timeout"}
+            )
+
     for scale in measured:
         rows = scale["rows"]
         trial = scale["changed"]
         _describe_trial(trial)
+        if trial["noise_reasons"]:
+            findings.append({"rows": rows, "level": "inconclusive", "rule": "noisy_latency"})
         if trial["regression"]:
             findings.append({"rows": rows, "level": "regression", "rule": "latency_ms"})
         base, candidate = (trial["median_blocks"][s] for s in SIDES)
@@ -87,7 +109,7 @@ def finalize(report: dict) -> dict:
             findings.append({"rows": rows, "level": "warning", "rule": "temp_writes"})
         if "control" in scale:
             _describe_trial(scale["control"])
-            if scale["control"]["regression"]:
+            if scale["control"]["regression"] or scale["control"]["noise_reasons"]:
                 findings.append({"rows": rows, "level": "inconclusive", "rule": "control"})
 
     report["growth"] = list(_growth(measured, thresholds))
@@ -104,7 +126,9 @@ def finalize(report: dict) -> dict:
 
     report["findings"] = findings
     levels = {f["level"] for f in findings}
-    if not report["complete"] or report["coverage"]["missing"]:
+    if any(f["rule"] == "candidate_timeout" for f in findings):
+        report["status"] = "regression"
+    elif not report["complete"] or report["coverage"]["missing"]:
         report["status"] = "incomplete"
     elif "inconclusive" in levels:
         report["status"] = "inconclusive"

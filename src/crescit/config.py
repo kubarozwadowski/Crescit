@@ -23,6 +23,8 @@ class Thresholds:
     growth_factor: float = 1.5
     min_growth_ms: float = 1
     min_growth_blocks: float = 10
+    max_mad_percent: float = 20
+    min_mad_ms: float = 1
 
     @classmethod
     def parse(cls, options):

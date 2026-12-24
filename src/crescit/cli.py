@@ -67,6 +67,8 @@ def _table(report):
             for key in ("Shared Hit Blocks", "Shared Read Blocks", "Temp Written Blocks")
         )
         label = "REGRESSION" if trial["regression"] else "OK"
+        if trial["noise_reasons"]:
+            label = "NOISY"
         print(
             f"{scale['rows']:>10,} {times['base']:>9.4f} {times['candidate']:>9.4f} "
             f"{trial['delta_ms']:>+10.4f} {hits:>+8g} {reads:>+7g} {writes:>+7g}  {label}"
@@ -79,16 +81,37 @@ def _table(report):
         print(f"\nPlan change at {' / '.join(sizes)} rows")
         print(f"  Base  {before}\n  New   {after}")
     print()
+    for scale in report["scales"]:
+        for key in ("changed", "control"):
+            trial = scale.get(key)
+            if trial and trial["noise_reasons"]:
+                reasons = ", ".join(trial["noise_reasons"])
+                votes = trial["pairs_over_threshold"]
+                print(
+                    f"{scale['rows']:,} rows ({key})  {reasons}. {votes}/{report['repetitions']} pairs over threshold."
+                )
+        check = scale.get("timeout_check")
+        if check and check["candidate_timeouts"] < 2:
+            print(
+                "Timeout unconfirmed  "
+                + check.get("reason", f"base recheck {check['base_recheck']}")
+            )
     for finding in report["findings"]:
-        if finding["level"] != "regression":
+        if finding["rule"] == "candidate_timeout":
+            print(
+                f"REGRESSION at {finding['rows']:,} rows  Candidate timed out twice. Base completed."
+            )
+        elif finding["level"] != "regression":
             span = f"{finding['rows']:,}"
             if "from_rows" in finding:
                 span = f"{finding['from_rows']:,} -> " + span
             print(f"{finding['level'].upper()} at {span} rows  {finding['rule'].replace('_', ' ')}")
     if report["control"]:
         controls = [s["control"] for s in report["scales"] if "control" in s]
-        quiet = sum(not c["regression"] for c in controls)
-        print(f"Unchanged controls below threshold: {quiet}/{len(report['requested_scales'])}")
+        quiet = sum(not c["regression"] and not c["noise_reasons"] for c in controls)
+        print(
+            f"Stable unchanged controls below threshold: {quiet}/{len(report['requested_scales'])}"
+        )
     limits = report["thresholds"]
     print(
         f"Latency rule: at least {limits['latency_percent']:g}% and {limits['latency_ms']:g} ms slower"

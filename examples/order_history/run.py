@@ -14,6 +14,7 @@ def main():
     scales = report["scales"]
     passed = (
         report["complete"]
+        and report["status"] == "regression"
         and not scales[0]["changed"]["regression"]
         and scales[-1]["changed"]["regression"]
         and not any(scale["control"]["regression"] for scale in scales)
@@ -32,6 +33,8 @@ def main():
             trial = scale[label]
             times = trial["median_ms"]
             status = "regression" if trial["regression"] else "quiet"
+            if trial["noise_reasons"]:
+                status = "noisy"
             print(
                 f"{scale['rows']:>10,}  {label:8}  {times['base']:9.4f}  {times['candidate']:12.4f}  {status}"
             )

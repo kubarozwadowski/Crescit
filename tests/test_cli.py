@@ -127,3 +127,52 @@ def test_noisy_control_is_inconclusive():
     report = result(trial(10, 11), control=trial(10, 25))
     assert report["status"] == "inconclusive"
     assert cli.EXIT_CODES[report["status"]] == 3
+
+
+def test_unstable_growth_is_suppressed_and_noisy_query_is_visible(capsys):
+    samples = []
+    for time, reads in [(20, 1), (40, 10), (60, 30)]:
+        samples.extend(trial(20, time, (10, reads))["samples"])
+    unstable = summarize(samples)
+    report = result(unstable, trial(40, 50, (20, 80)))
+    report["repetitions"] = 3
+    assert report["status"] == "inconclusive"
+    assert report["coverage"]["missing"] == []
+    assert all(entry["suppressed"] == "unstable samples" for entry in report["growth"])
+    assert any(f["rule"] == "noisy_latency" for f in report["findings"])
+    cli._table(report)
+    shown = capsys.readouterr().out
+    assert "NOISY" in shown and "vary too much" in shown
+    assert "REGRESSION" in shown  # a separate stable finding remains visible
+
+
+def test_zero_latency_and_zero_reads_do_not_produce_growth_warnings():
+    report = result(trial(0, 0.001), trial(0.002, 0.5))
+    assert report["status"] == "pass"
+    assert all("suppressed" in entry for entry in report["growth"])
+
+
+def test_noisy_unchanged_control_invalidates_a_clean_run():
+    samples = []
+    for value in [10, 30, 50]:
+        samples.extend(trial(value, value)["samples"])
+    report = result(trial(5, 5), control=summarize(samples))
+    assert report["status"] == "inconclusive"
+    assert report["findings"] == [{"rows": 10, "level": "inconclusive", "rule": "control"}]
+
+
+def test_confirmed_timeout_is_visible_with_incomplete_coverage(capsys):
+    report = result(trial(10, 11), incomplete=True)
+    report["scales"].append(
+        {
+            "rows": 1000,
+            "timeout_check": {"candidate_timeouts": 2, "base_recheck": "completed"},
+        }
+    )
+    report["error"].update(stage="changed.measure.candidate", message="statement timeout")
+    report = finalize(report)
+    cli._table(report)
+    assert cli.EXIT_CODES[report["status"]] == 1
+    assert not report["complete"]
+    shown = capsys.readouterr()
+    assert "timed out twice" in shown.out and "1/2 scales complete" in shown.out

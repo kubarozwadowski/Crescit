@@ -84,6 +84,13 @@ def test_timeout_keeps_prior_measurements(manifest):
     assert report["error"]["stage"] == "changed.warmup.candidate"
     assert report["error"]["kind"] == "timeout"
     assert report["error"]["rows"] == 5000
+    assert report["status"] == "regression"
+    assert report["coverage"] == {"completed": [500], "missing": [5000]}
+    assert report["scales"][1]["timeout_check"] == {
+        "candidate_timeouts": 2,
+        "base_recheck": "completed",
+    }
+    assert {"rows": 5000, "level": "regression", "rule": "candidate_timeout"} in report["findings"]
     assert len(report["scales"][0]["changed"]["samples"]) == 6
     assert "changed" not in report["scales"][1]
 
@@ -96,3 +103,20 @@ def test_total_budget_limits_setup(manifest):
     assert not report["complete"]
     assert report["error"]["kind"] == "timeout", report["error"]
     assert report["elapsed_seconds"] < 12
+
+
+@pytest.mark.parametrize("side", ["base", "candidate"])
+def test_timeout_during_verification(manifest, side):
+    manifest.write_text(manifest.read_text().replace("2000", "100"))
+    query = "base.sql" if side == "base" else "changed.sql"
+    manifest.with_name(query).write_text("SELECT pg_sleep(2)")
+    report = benchmark(manifest)
+    assert not report["complete"]
+    assert report["error"]["stage"] == f"verify.{side}"
+    if side == "base":
+        assert report["status"] == "incomplete"
+        assert not report["findings"]
+        assert "timeout_check" not in report["scales"][0]
+    else:
+        assert report["status"] == "regression"
+        assert report["findings"][0]["rule"] == "candidate_timeout"

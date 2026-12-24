@@ -13,6 +13,7 @@ from psycopg import sql
 
 from .config import Fixture, Thresholds, load_fixture
 from .database import IMAGE, dataset, postgres, remaining_ms
+from .detector import latency, mad
 from .report import finalize
 
 EXPLAIN = "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) "
@@ -23,21 +24,20 @@ def summarize(samples: list[dict], thresholds: Thresholds | None = None) -> dict
     thresholds = thresholds or Thresholds()
     times = {}
     blocks = {}
+    read_mad = {}
     for side in SIDES:
         plans = [s["explain"] for s in samples if s["side"] == side]
-        times[side] = median(p["Execution Time"] for p in plans)
+        times[side] = [p["Execution Time"] for p in plans]
+        read_mad[side] = mad([p["Plan"]["Shared Read Blocks"] for p in plans])
         # Root counters already include child nodes.
         blocks[side] = {
             key: median(p["Plan"][key] for p in plans)
             for key in ("Shared Hit Blocks", "Shared Read Blocks", "Temp Written Blocks")
         }
-    delta = times["candidate"] - times["base"]
     return {
-        "median_ms": times,
+        **latency(times["base"], times["candidate"], thresholds),
         "median_blocks": blocks,
-        "delta_ms": delta,
-        "regression": delta >= thresholds.latency_ms
-        and delta * 100 >= thresholds.latency_percent * times["base"],
+        "read_mad_blocks": read_mad,
         "samples": samples,
     }
 
@@ -45,8 +45,6 @@ def summarize(samples: list[dict], thresholds: Thresholds | None = None) -> dict
 def _run_scale(
     reader: psycopg.Connection, fixture: Fixture, deadline: float, control: bool, result: dict
 ):
-    reader.execute(sql.SQL("SET LOCAL statement_timeout = {}").format(fixture.statement_timeout_ms))
-
     def run(side, query, stage):
         result["stage"] = f"{stage}.{side}"
         remaining_ms(deadline)
@@ -80,6 +78,56 @@ def _run_scale(
     if control:
         measure("control", dict.fromkeys(SIDES, fixture.base))
     result.pop("stage")
+
+
+def _statement_timeout(error: psycopg.errors.QueryCanceled) -> bool:
+    # QueryCanceled is also used for manual cancellation.
+    return "statement timeout" in (error.diag.message_primary or "")
+
+
+def _trial_with_timeout_check(reader, fixture, deadline, control, result):
+    reader.execute(sql.SQL("SET LOCAL statement_timeout = {}").format(fixture.statement_timeout_ms))
+    try:
+        # A statement timeout aborts its transaction. A savepoint allows a
+        # confirmation on the same data without resetting the overall budget.
+        with reader.transaction():
+            _run_scale(reader, fixture, deadline, control, result)
+    except psycopg.errors.QueryCanceled as first:
+        stage = result.get("stage")
+        if not _statement_timeout(first) or stage not in {
+            "verify.candidate",
+            "changed.warmup.candidate",
+            "changed.measure.candidate",
+        }:
+            raise
+
+        evidence = {"candidate_timeouts": 1, "base_recheck": "skipped"}
+        result["timeout_check"] = evidence
+        prefix = "" if stage == "verify.candidate" else EXPLAIN
+        for side in SIDES:
+            if remaining_ms(deadline) <= fixture.statement_timeout_ms:
+                evidence["reason"] = "insufficient remaining budget"
+                break
+            query = fixture.base if side == "base" else fixture.candidate
+            try:
+                with reader.transaction():
+                    reader.execute(
+                        prefix + query, fixture.params or None, binary=True, prepare=False
+                    )
+            except psycopg.errors.QueryCanceled as retry:
+                if not _statement_timeout(retry):
+                    raise
+                if side == "base":
+                    evidence["base_recheck"] = "timeout"
+                else:
+                    evidence["candidate_timeouts"] += 1
+                break
+            if side == "base":
+                evidence["base_recheck"] = "completed"
+            else:
+                evidence["reason"] = "candidate completed on retry"
+        # Preserve the failed scale and its incomplete coverage even if confirmed.
+        raise
 
 
 def benchmark(manifest: str | Path | Fixture, *, control: bool = False) -> dict:
@@ -118,12 +166,13 @@ def benchmark(manifest: str | Path | Fixture, *, control: bool = False) -> dict:
                 report["scales"].append(current)
                 with dataset(server, admin, fixture, rows, deadline) as (reader, seconds):
                     current["seed_seconds"] = seconds
-                    _run_scale(reader, fixture, deadline, control, current)
+                    _trial_with_timeout_check(reader, fixture, deadline, control, current)
                 remaining_ms(deadline)
             stage = "cleanup"
     except (psycopg.Error, ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         timed_out = (
-            isinstance(exc, (TimeoutError, subprocess.TimeoutExpired, psycopg.errors.QueryCanceled))
+            isinstance(exc, (TimeoutError, subprocess.TimeoutExpired))
+            or (isinstance(exc, psycopg.errors.QueryCanceled) and _statement_timeout(exc))
             or getattr(exc, "sqlstate", None) == "25P04"
         )
         report["error"] = {
