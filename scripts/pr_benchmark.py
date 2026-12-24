@@ -68,6 +68,8 @@ def public_result(report):
         }
         if "changed" in scale:
             trial = scale["changed"]
+            # Share only rule names. Relation names stay in the local report.
+            item["diagnostics"] = sorted({d["rule"] for d in scale.get("diagnostics", [])})
             item["measurements"] = {
                 side: {
                     "ms": trial["median_ms"][side],

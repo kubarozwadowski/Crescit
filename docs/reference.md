@@ -74,6 +74,20 @@ The table shows median execution times and changes in shared hits, shared reads 
 
 Each entry in `scales` contains the target row count. A measured `changed` trial contains medians, observed plan structures and ordered samples with the original PostgreSQL JSON plans. Optional `control` trials have the same shape. `growth` compares adjacent scales and the smallest with the largest. Each suppressed ratio gives a reason, such as tiny or unstable measurements.
 
+### Diagnostics
+
+Crescit uses the plans and counters from the timed runs to suggest what to inspect. These hints leave the verdict and exit code unchanged. A plan change alone does not show what caused a slowdown.
+
+| Diagnostic | Evidence at one dataset size | What to inspect |
+| --- | --- | --- |
+| `index_access_lost` | A latency regression coincides with a switch from indexed access to sequential access on the same table. | Look for casts or functions on the indexed column. Check whether the parameter can use the column's type. |
+| `more_seq_scans` | A latency regression coincides with additional sequential scan nodes for a table. | Check joins and subqueries for repeated access. |
+| `temp_writes` | The increase in median temporary blocks written reaches the configured warning threshold, 100 by default. | Inspect sorts and hashes for spills to disk. |
+
+Scan hints require consistent access patterns across samples on each side. Crescit counts executed scan nodes, skipping unused branches. A parallel scan counts once. Extra loops through a single node do not count as new scans. When an index switch explains the extra scan, Crescit shows only the more specific hint. Temporary writes use the root plan counters and can trigger advice without a latency regression.
+
+Look for `diagnostics` on each measured scale in the local JSON. Noisy comparisons and failed or missing requested controls suppress hints at that size. The GitHub report shares only diagnostic codes and renders a fixed suggestion for each. Table and index names stay local.
+
 ### Reading a noisy result
 
 A second check compares the median verdict with individual pairs. With the default six repetitions, at least four pairs must agree with that verdict. For example, if three pairs exceed both latency limits and three fall short, Crescit reports **inconclusive** even when the median crosses the limits.

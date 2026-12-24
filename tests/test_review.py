@@ -201,3 +201,39 @@ def test_skip_forks_and_stale_reviews(report, monkeypatch, repo, sha):
     monkeypatch.setattr(comments, "api", api)
     comments.publish(REPO, 7, BASE, report, "url")
     assert api.call_count == 2
+
+
+def test_review_only_publishes_diagnostic_codes(report):
+    raw = {
+        "requested_scales": [500, 5000],
+        "coverage": {"completed": [500]},
+        "status": "incomplete",
+        "findings": [{"rule": "latency_ms", "rows": 500}],
+        "scales": [
+            {
+                "rows": 500,
+                "diagnostics": [{"rule": "index_access_lost", "relation": "private_table"}],
+                "control": {"median_ms": {"base": 10, "candidate": 10}},
+                "changed": {
+                    "median_ms": {"base": 10, "candidate": 35},
+                    "median_blocks": dict.fromkeys(public.SIDES, dict.fromkeys(public.BLOCKS, 0)),
+                    "samples": [
+                        {"side": side, "explain": {"Plan": {"Node Type": node}}}
+                        for side, node in [("base", "Index Scan"), ("candidate", "Seq Scan")]
+                    ],
+                },
+            }
+        ],
+    }
+    report["queries"][QUERY] = runner.public_result(raw)
+    data = json.dumps(report)
+    assert "private_table" not in data
+    text = public.render(public.validate(data, BASE, HEAD))
+    assert "**500 rows** · Indexed access changed" in text
+
+
+@pytest.mark.parametrize("notes", [["@someone"], ["temp_writes"], ["index_access_lost"] * 2])
+def test_reject_unknown_unrelated_or_duplicate_diagnostics(report, notes):
+    report["queries"][QUERY]["scales"][0]["diagnostics"] = notes
+    with pytest.raises(ValueError):
+        public.validate(json.dumps(report), BASE, HEAD)

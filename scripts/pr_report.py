@@ -29,6 +29,16 @@ STATUS = {
     "incomplete": "Incomplete",
     "warning": "Warning",
 }
+DIAGNOSTICS = {
+    "index_access_lost": (
+        "Indexed access changed to a sequential scan. Check for casts or functions "
+        "on the indexed column."
+    ),
+    "more_seq_scans": (
+        "The plan uses more sequential scans. Check joins and subqueries for repeated table access."
+    ),
+    "temp_writes": "Temporary writes increased. Check sorts and hash operations for spills to disk.",
+}
 RULES = {
     "latency_ms": "Regression",
     "candidate_timeout": "Confirmed timeout",
@@ -61,11 +71,19 @@ def number(value):
 
 def validate_scale(item):
     require({"rows", "covered", "findings"} <= item.keys())
-    require(item.keys() <= {"rows", "covered", "findings", "measurements", "control_ms"})
+    require(
+        item.keys() <= {"rows", "covered", "findings", "measurements", "control_ms", "diagnostics"}
+    )
     require(type(item["covered"]) is bool)
     rules = item["findings"]
     require(isinstance(rules, list) and len(rules) <= 12 and all(r in RULES for r in rules))
     require(item["covered"] == ("measurements" in item and "control_ms" in item))
+    notes = item.get("diagnostics", [])
+    require(isinstance(notes, list) and len(notes) == len(set(notes)))
+    for code in notes:
+        require(code in DIAGNOSTICS and item["covered"])
+        require(not {"noisy_latency", "control"}.intersection(rules))
+        require(("temp_writes" if code == "temp_writes" else "latency_ms") in rules)
     if "control_ms" in item:
         require(
             item["control_ms"].keys() == SIDES and all(map(number, item["control_ms"].values()))
@@ -176,4 +194,8 @@ def render(report):
                 *(describe(item) for item in scales),
             ]
         )
+        for code, advice in DIAGNOSTICS.items():
+            sizes = [f"{s['rows']:,}" for s in scales if code in s.get("diagnostics", [])]
+            if sizes:
+                lines.extend(["", f"**{' / '.join(sizes)} rows** · {advice}"])
     return "\n".join(lines)

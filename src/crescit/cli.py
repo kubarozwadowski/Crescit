@@ -44,6 +44,23 @@ def _parser():
     return parser
 
 
+def _diagnostic(note):
+    if note["rule"] == "index_access_lost":
+        return (
+            f"Index access lost on {note['relation']}. PostgreSQL switched to a sequential scan. "
+            "Check for casts or functions on the indexed column."
+        )
+    if note["rule"] == "more_seq_scans":
+        return (
+            f"Sequential scans on {note['relation']} increased from {note['base']} "
+            f"to {note['candidate']}. Check joins and subqueries for repeated table access."
+        )
+    return (
+        f"Temporary writes increased from {note['base']:,g} to {note['candidate']:,g} blocks. "
+        "Check sorts and hash operations for spills to disk."
+    )
+
+
 def _table(report):
     q = report["queries"]
     print(
@@ -81,7 +98,13 @@ def _table(report):
         print(f"\nPlan change at {' / '.join(sizes)} rows")
         print(f"  Base  {before}\n  New   {after}")
     print()
+    temp_advice = {}
     for scale in report["scales"]:
+        for note in scale.get("diagnostics", []):
+            if note["rule"] == "temp_writes":
+                temp_advice[scale["rows"]] = _diagnostic(note)
+            else:
+                print(f"{scale['rows']:,} rows  {_diagnostic(note)}")
         for key in ("changed", "control"):
             trial = scale.get(key)
             if trial and trial["noise_reasons"]:
@@ -105,7 +128,10 @@ def _table(report):
             span = f"{finding['rows']:,}"
             if "from_rows" in finding:
                 span = f"{finding['from_rows']:,} -> " + span
-            print(f"{finding['level'].upper()} at {span} rows  {finding['rule'].replace('_', ' ')}")
+            message = finding["rule"].replace("_", " ")
+            if finding["rule"] == "temp_writes":
+                message = temp_advice.get(finding["rows"], message)
+            print(f"{finding['level'].upper()} at {span} rows  {message}")
     if report["control"]:
         controls = [s["control"] for s in report["scales"] if "control" in s]
         quiet = sum(not c["regression"] and not c["noise_reasons"] for c in controls)

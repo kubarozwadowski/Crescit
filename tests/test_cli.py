@@ -48,6 +48,7 @@ def result(*trials, incomplete=False, control=None):
 def test_plan_change_alone_is_not_a_regression():
     report = result(trial(1, 2), trial(2, 4))
     assert report["status"] == "pass"
+    assert all(not s["diagnostics"] for s in report["scales"])
     assert report["scales"][0]["changed"]["plan_changed"]
     assert report["growth"][1]["suppressed"] == "below min_growth_blocks"
 
@@ -115,9 +116,11 @@ def test_saved_report_preserves_regression(
     assert cli.main(["compare", "-c", str(manifest), "--json", str(output)]) == code
     data = json.loads(output.read_text())
     assert data["findings"][0]["rows"] == 100
+    assert data["scales"][1]["diagnostics"] == [{"rule": "index_access_lost", "relation": "orders"}]
     assert data["coverage"]["missing"] == ([1000] if incomplete else [])
     shown = capsys.readouterr()
     assert "REGRESSION" in shown.out
+    assert "100 rows  Index access lost on orders" in shown.out
     if incomplete:
         assert "INCOMPLETE" in shown.out
         assert "timeout" in shown.err
@@ -176,3 +179,67 @@ def test_confirmed_timeout_is_visible_with_incomplete_coverage(capsys):
     assert not report["complete"]
     shown = capsys.readouterr()
     assert "timed out twice" in shown.out and "1/2 scales complete" in shown.out
+
+
+@pytest.mark.parametrize("access", ["Index Scan", "Index Only Scan", "Bitmap Heap Scan"])
+def test_nested_index_loss_and_parallel_scan(access):
+    measured = trial(2, 14)
+    base, candidate = (s["explain"] for s in measured["samples"])
+    base["Plan"]["Node Type"] = access
+    candidate["Plan"].update({"Parallel Aware": True, "Actual Loops": 3})
+    candidate["Plan"] = {"Node Type": "Gather", "Plans": [candidate["Plan"]]}
+    notes = result(measured)["scales"][0]["diagnostics"]
+    assert notes == [{"rule": "index_access_lost", "relation": "orders"}]
+
+
+def test_access_change_must_be_consistent_and_on_the_same_table():
+    mixed = trial(1, 20)["samples"] + trial(1, 20)["samples"]
+    mixed[-1]["explain"]["Plan"]["Node Type"] = "Index Scan"
+    assert not result(summarize(mixed))["scales"][0]["diagnostics"]
+    mixed[-1]["explain"]["Plan"]["Node Type"] = "Seq Scan"
+    for sample in mixed[1::2]:
+        sample["explain"]["Plan"]["Relation Name"] = "items"
+    assert result(summarize(mixed))["scales"][0]["diagnostics"] == [
+        {"rule": "more_seq_scans", "relation": "items", "base": 0, "candidate": 1}
+    ]
+
+
+def test_count_executed_scan_nodes_once(capsys):
+    measured = trial(1, 20)
+    base, candidate = (s["explain"] for s in measured["samples"])
+    base["Plan"]["Node Type"] = "Seq Scan"
+    scan = candidate["Plan"]
+    children = [scan, {**scan, "Actual Loops": 0}]
+    candidate["Plan"] = {"Node Type": "Append", "Plans": children}
+    assert not result(measured)["scales"][0]["diagnostics"]
+    children.append({**scan, "Actual Loops": 4})
+    report = result(measured)
+    assert report["scales"][0]["diagnostics"] == [
+        {"rule": "more_seq_scans", "relation": "orders", "base": 1, "candidate": 2}
+    ]
+    cli._table(report)
+    assert "Sequential scans on orders increased from 1 to 2" in capsys.readouterr().out
+
+
+def test_temp_advice_uses_existing_warning_threshold_and_root_counters(capsys):
+    measured = trial(1, 2, writes=(20, 120))
+    measured["samples"][1]["explain"]["Plan"]["Plans"] = [
+        {"Node Type": "Sort", "Temp Written Blocks": 120}
+    ]
+    report = result(measured)
+    assert report["status"] == "warning"
+    assert report["scales"][0]["diagnostics"] == [
+        {"rule": "temp_writes", "base": 20, "candidate": 120}
+    ]
+    cli._table(report)
+    assert "Temporary writes increased from 20 to 120 blocks" in capsys.readouterr().out
+    report["thresholds"]["temp_write_blocks"] = 101
+    assert not finalize(report)["scales"][0]["diagnostics"]
+
+
+def test_no_advice_on_unstable_or_missing_controls():
+    report = result(trial(1, 20, writes=(0, 150)), control=trial(1, 20))
+    assert report["status"] == "inconclusive"
+    assert not report["scales"][0]["diagnostics"]
+    del report["scales"][0]["control"]
+    assert not finalize(report)["scales"][0]["diagnostics"]

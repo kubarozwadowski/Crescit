@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .diagnostics import diagnose
+
 SIDES = ("base", "candidate")
 READS = "Shared Read Blocks"
 WRITES = "Temp Written Blocks"
@@ -105,12 +107,16 @@ def finalize(report: dict) -> dict:
             and reads * 100 >= thresholds["shared_read_percent"] * base[READS]
         ):
             findings.append({"rows": rows, "level": "warning", "rule": "shared_reads"})
-        if candidate[WRITES] - base[WRITES] >= thresholds["temp_write_blocks"]:
+        temp_writes = candidate[WRITES] - base[WRITES] >= thresholds["temp_write_blocks"]
+        if temp_writes:
             findings.append({"rows": rows, "level": "warning", "rule": "temp_writes"})
+        reliable = rows in covered and not trial["noise_reasons"]
         if "control" in scale:
             _describe_trial(scale["control"])
             if scale["control"]["regression"] or scale["control"]["noise_reasons"]:
+                reliable = False
                 findings.append({"rows": rows, "level": "inconclusive", "rule": "control"})
+        scale["diagnostics"] = diagnose(trial, temp_writes=temp_writes) if reliable else []
 
     report["growth"] = list(_growth(measured, thresholds))
     for item in report["growth"]:
