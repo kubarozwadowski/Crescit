@@ -2,7 +2,7 @@
 
 Test today's SQL against tomorrow's data.
 
-Crescit is a PostgreSQL performance regression testing project. The first working example compares two versions of an order history query at three dataset sizes. The general-purpose CLI and GitHub Action are [on the roadmap](ROADMAP.md).
+Crescit is a PostgreSQL performance regression testing project. The first working example compares two versions of an order history query at three dataset sizes. The general-purpose CLI and GitHub Action are planned.
 
 ## Run the first experiment
 
