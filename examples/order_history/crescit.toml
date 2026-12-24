@@ -1,0 +1,13 @@
+schema = "schema.sql"
+seed = "seed.sql"
+table = "orders"
+base = "base.sql"
+candidate = "changed.sql"
+scales = [10_000, 100_000, 1_000_000]
+repetitions = 6
+statement_timeout_ms = 10_000
+total_timeout_s = 120
+expected_rows = 10
+
+[params]
+customer_id = 42

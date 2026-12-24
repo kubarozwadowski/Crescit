@@ -1,0 +1,14 @@
+schema = "schema.sql"
+seed = "seed.sql"
+table = "tickets"
+base = "base.sql"
+candidate = "changed.sql"
+scales = [500, 5_000]
+repetitions = 3
+statement_timeout_ms = 2000
+total_timeout_s = 60
+expected_rows = 1
+
+[params]
+team = "O'Reilly"
+priority = 2
