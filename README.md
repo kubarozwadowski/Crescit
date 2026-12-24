@@ -2,7 +2,7 @@
 
 Test today's SQL against tomorrow's data.
 
-Crescit compares two PostgreSQL queries as a dataset grows. The Python engine accepts a TOML manifest and SQL files. The CLI and GitHub Action are planned.
+Crescit compares two PostgreSQL queries as a dataset grows. The `crescit compare` command and Python API share the same engine. Both accept a TOML manifest and SQL files.
 
 ## Run the first experiment
 
@@ -12,12 +12,55 @@ Start local Docker and run these commands from the project root with Python 3.9 
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
-python examples/order_history/run.py
+crescit compare --config examples/order_history/crescit.toml --control --json results/compare.json
 ```
 
 The first run may download the pinned PostgreSQL 18.6 image. Crescit starts a disposable container on a random loopback port with temporary credentials, creates a fresh database for each scale and removes the container afterwards. No existing database connection is needed.
 
-The script writes `results/order_history.json` and exits successfully when the smallest comparison stays below the latency threshold, the largest crosses it and every unchanged control stays quiet. These expectations belong to this example.
+This example deliberately introduces a slowdown. Expect **exit code 1** if Crescit finds it. `--control` runs the base query against itself as a check for false alerts. To run the original demonstration as a self-test instead, use `python examples/order_history/run.py`. That script succeeds when it reproduces the expected slowdown with quiet controls.
+
+## Compare two queries
+
+From a directory containing `crescit.toml`, run `crescit compare`. You can also pass two SQL paths to override the configured pair. Command-line paths are relative to your working directory. Manifest paths are relative to the manifest.
+
+```sh
+crescit compare examples/order_history/base.sql examples/order_history/changed.sql \
+  -c examples/order_history/crescit.toml --json results/compare.json
+
+crescit compare -c examples/tickets/crescit.toml
+crescit compare --help
+```
+
+The table shows median execution times and changes in shared hits, shared reads and temporary writes. Plan differences help explain a result. A different scan or join alone cannot trigger a regression.
+
+| Exit | Meaning |
+| ---: | --- |
+| 0 | Completed with no latency regression. Review any advisory warnings. |
+| 1 | At least one scale crossed both latency thresholds. |
+| 2 | Invalid arguments, manifest, input files or report destination. |
+| 3 | Incomplete run or a control crossed the latency thresholds. Check coverage before drawing conclusions. |
+
+### JSON report
+
+`--json PATH` saves a report alongside the terminal output. Use `--json -` for JSON alone on standard output. Reports use `schema_version = 1`. Inspect `status`, `coverage.completed`, `coverage.missing` and `findings` first. Even an incomplete run can contain confirmed findings from earlier scales. Configuration errors occur before a report exists.
+
+Each entry in `scales` contains the target row count. A measured `changed` trial contains medians, observed plan structures and ordered samples with the original PostgreSQL JSON plans. Optional `control` trials have the same shape. `growth` compares adjacent scales and the smallest with the largest. When any input falls below the configured floor, the entry explains why the ratio was suppressed.
+
+### Optional thresholds
+
+Add this table to the manifest to override any defaults. Latency must cross both limits. Shared reads must also cross both of their limits. Shared reads, temporary writes and growth generate advisory warnings. A growth ratio is the candidate's growth factor divided by the base query's growth factor.
+
+```toml
+[thresholds]
+latency_percent = 25
+latency_ms = 10
+shared_read_percent = 50
+shared_read_blocks = 100
+temp_write_blocks = 100
+growth_factor = 1.5
+min_growth_ms = 1
+min_growth_blocks = 10
+```
 
 ## Benchmark a different workload
 

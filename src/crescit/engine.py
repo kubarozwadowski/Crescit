@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 from statistics import median
 from time import monotonic
@@ -10,14 +11,16 @@ from time import monotonic
 import psycopg
 from psycopg import sql
 
-from .config import Fixture, load_fixture
+from .config import Fixture, Thresholds, load_fixture
 from .database import IMAGE, dataset, postgres, remaining_ms
+from .report import finalize
 
 EXPLAIN = "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) "
 SIDES = ("base", "candidate")
 
 
-def summarize(samples: list[dict]) -> dict:
+def summarize(samples: list[dict], thresholds: Thresholds | None = None) -> dict:
+    thresholds = thresholds or Thresholds()
     times = {}
     blocks = {}
     for side in SIDES:
@@ -33,7 +36,8 @@ def summarize(samples: list[dict]) -> dict:
         "median_ms": times,
         "median_blocks": blocks,
         "delta_ms": delta,
-        "regression": delta >= 10 and delta >= 0.25 * times["base"],
+        "regression": delta >= thresholds.latency_ms
+        and delta * 100 >= thresholds.latency_percent * times["base"],
         "samples": samples,
     }
 
@@ -70,7 +74,7 @@ def _run_scale(
             for side in SIDES if i % 2 == 0 else reversed(SIDES):
                 plan = run(side, EXPLAIN + pair[side], label + ".measure").fetchone()[0][0]
                 samples.append({"side": side, "explain": plan})
-        result[label] = summarize(samples)
+        result[label] = summarize(samples, fixture.thresholds)
 
     measure("changed", queries)
     if control:
@@ -78,17 +82,19 @@ def _run_scale(
     result.pop("stage")
 
 
-def benchmark(manifest: str | Path, *, control: bool = False) -> dict:
+def benchmark(manifest: str | Path | Fixture, *, control: bool = False) -> dict:
     """Run a trusted fixture. Invalid configuration raises before Docker starts.
 
     Runtime failures stop further scales and return incomplete coverage. Check
     report["complete"] before interpreting the absence of a regression.
     """
-    fixture = load_fixture(manifest)
+    fixture = manifest if isinstance(manifest, Fixture) else load_fixture(manifest)
     start = monotonic()
     deadline = start + fixture.total_timeout_s
     report = {
         "image": IMAGE,
+        "queries": {side: fixture.paths[side].name for side in SIDES},
+        "thresholds": asdict(fixture.thresholds),
         "params": fixture.params,
         "table": fixture.table,
         "control": control,
@@ -129,4 +135,4 @@ def benchmark(manifest: str | Path, *, control: bool = False) -> dict:
     else:
         report["complete"] = True
     report["elapsed_seconds"] = monotonic() - start
-    return report
+    return finalize(report)
