@@ -1,0 +1,84 @@
+name: Crescit SQL review
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  # An unrelated title or body edit must not cancel an active benchmark.
+  group: crescit-review-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && !github.event.changes.base && github.run_id || 'sql' }}
+  cancel-in-progress: true
+
+env:
+  PR_NUMBER: ${{ github.event.pull_request.number }}
+  PR_HEAD: ${{ github.event.pull_request.head.sha }}
+  BASE_TIP: ${{ github.event.pull_request.base.sha }}
+
+jobs:
+  benchmark:
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      merge-base: ${{ steps.revisions.outputs.merge-base }}
+      report: ${{ steps.review.outputs.report }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE_TIP }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch PR objects without checking out the PR
+        id: revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git -c 'credential.helper=!gh auth git-credential' fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD"
+          base=$(git merge-base "$BASE_TIP" "$PR_HEAD")
+          echo "merge-base=$base" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install Crescit from the target branch
+        run: python -m pip install .
+      - name: Review tracked SQL
+        id: review
+        env:
+          MERGE_BASE: ${{ steps.revisions.outputs.merge-base }}
+        run: python -m scripts.pr_benchmark
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: crescit-review-${{ github.run_attempt }}
+          path: crescit-review.json
+          if-no-files-found: error
+          retention-days: 14
+
+  comment:
+    needs: benchmark
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE_TIP }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Update the advisory comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW: ${{ needs.benchmark.outputs.report }}
+          MERGE_BASE: ${{ needs.benchmark.outputs.merge-base }}
+          ARTIFACT_ID: ${{ needs.benchmark.outputs.artifact }}
+        run: python -m scripts.pr_comment

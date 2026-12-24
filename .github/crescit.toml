@@ -1,0 +1,4 @@
+# Map each tracked query to the trusted fixture used for both revisions.
+[queries]
+"examples/order_history/base.sql" = "examples/order_history/crescit.toml"
+"examples/tickets/base.sql" = "examples/tickets/crescit.toml"

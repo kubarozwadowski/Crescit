@@ -106,6 +106,24 @@ for scale in report["scales"]:
 
 Pass `control=True` to also benchmark the base query against itself on each dataset. The report includes raw plans in execution order, PostgreSQL settings, seed durations, median block counts and latency findings. A complete report can contain regressions. A timeout, SQL error or row mismatch stops the run with `complete=False`, an error identifying the stage and any previously completed measurements. Invalid manifest options and missing files raise before Docker starts.
 
+## GitHub pull request reviews
+
+The [review workflow](../.github/workflows/review.yml) runs in this repository. To track a query, add a repository-relative path and fixture to [the query map](../.github/crescit.toml) on the target branch before changing the SQL.
+
+```toml
+[queries]
+"queries/orders.sql" = "benchmarks/orders/crescit.toml"
+```
+
+Use one read-only `SELECT` per file, starting with `SELECT`, up to 128 KiB. Both versions use the same synthetic parameters. The workflow reads the file from the PR merge base and head, overriding the fixture's local `base` and `candidate`. It also compares the baseline with itself at each size to check for noise.
+
+- **Results** appear in the Actions summary and a 14-day JSON artifact. The report includes commit IDs, medians, control timings, block counts, plan node types and findings. It omits SQL, parameter values, full plans and database error messages.
+- **Comments** update in place on same-repository PRs. Forks and runs without write permission use the summary and artifact. Reverting the last tracked change clears the old finding on the next run. Check the head commit in the comment before relying on it.
+- **Scope** excludes migrations and rename detection. A new tracked file without a baseline is unpaired. If the fixture, schema or seed changed since the merge base, review that change separately. An incomplete run can still show a regression at an earlier scale.
+- **Isolation** uses a read-only benchmark job with a disposable PostgreSQL container. Only the target branch supplies Python code and setup files. The separate publishing job validates the bounded report and checks the live PR before writing. Use synthetic data and GitHub-hosted runners.
+
+Findings are advisory while we measure variability on hosted runners. A green workflow means the review ran successfully. Read the report for the SQL verdict.
+
 ## Contributor guide
 
 Run these commands from a checkout of the repository with Docker running.

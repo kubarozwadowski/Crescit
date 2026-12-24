@@ -84,4 +84,4 @@ At that size, Crescit showed the plan changing from an index-only scan to a para
 
 **Exit codes** — `0` passed, possibly with warnings · `1` regression · `2` invalid input or output · `3` incomplete or inconclusive.
 
-[Configuration, Python API, and reports](https://github.com/kubarozwadowski/Crescit/blob/main/docs/reference.md) · [PyPI](https://pypi.org/project/crescit/) · [MIT License](https://github.com/kubarozwadowski/Crescit/blob/main/LICENSE)
+[Configuration, GitHub reviews, Python API, and reports](https://github.com/kubarozwadowski/Crescit/blob/main/docs/reference.md) · [PyPI](https://pypi.org/project/crescit/) · [MIT License](https://github.com/kubarozwadowski/Crescit/blob/main/LICENSE)
