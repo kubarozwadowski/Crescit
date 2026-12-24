@@ -4,14 +4,21 @@ Test today's SQL against tomorrow's data.
 
 Crescit compares two PostgreSQL queries as a dataset grows. The `crescit compare` command and Python API share the same engine. Both accept a TOML manifest and SQL files.
 
+## Install
+
+Crescit requires Python 3.9 or newer and a running local Docker engine. For a published release, install the CLI in its own environment with `pipx install crescit`. For the Python API, run `python -m pip install crescit` in your project's virtual environment.
+
 ## Run the first experiment
 
-Start local Docker and run these commands from the project root with Python 3.9 or newer.
+The example SQL and configuration files live in the [repository](https://github.com/kubarozwadowski/Crescit/tree/main/examples). To try Crescit directly from source, run the following commands on macOS or Linux.
 
 ```sh
+git clone https://github.com/kubarozwadowski/Crescit.git
+cd Crescit
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
+crescit --version
 crescit compare --config examples/order_history/crescit.toml --control --json results/compare.json
 ```
 
@@ -80,7 +87,7 @@ A confirmed timeout can have `status = "regression"` and `complete = false` toge
 
 ## Benchmark a different workload
 
-The [tickets example](examples/tickets/crescit.toml) compares two ways to count tickets across a pair of related tables. It uses a string and an integer parameter, two scales and three repetitions per side.
+The [tickets example](https://github.com/kubarozwadowski/Crescit/blob/main/examples/tickets/crescit.toml) compares two ways to count tickets across a pair of related tables. It uses a string and an integer parameter, two scales and three repetitions per side.
 
 ```python
 from crescit import benchmark
@@ -98,7 +105,7 @@ Pass `control=True` to also benchmark the base query against itself on each data
 
 ### Write a fixture
 
-Copy [examples/tickets](examples/tickets) and edit the SQL files and manifest. Paths resolve relative to `crescit.toml`. Use trusted local files and synthetic parameters. The schema and seed run with database administrator privileges, and reports can contain parameter values and query details.
+Copy [examples/tickets](https://github.com/kubarozwadowski/Crescit/tree/main/examples/tickets) and edit the SQL files and manifest. Paths resolve relative to `crescit.toml`. Use trusted local files and synthetic parameters. The schema and seed run with database administrator privileges, and reports can contain parameter values and query details.
 
 ```toml
 schema = "schema.sql"
@@ -118,14 +125,14 @@ priority = 2
 ```
 
 - Create tables in the `public` schema. Crescit runs the seed script once per fresh database, updates planner statistics and checks that `table` has exactly the requested number of rows.
-- Use Psycopg placeholders such as `%(team)s` without SQL quotes. The seed also receives `%(rows)s`. Use `%%` for a literal percent in a parameterized script. See the [seed](examples/tickets/seed.sql) and [base query](examples/tickets/base.sql).
+- Use Psycopg placeholders such as `%(team)s` without SQL quotes. The seed also receives `%(rows)s`. Use `%%` for a literal percent in a parameterized script. See the [seed](https://github.com/kubarozwadowski/Crescit/blob/main/examples/tickets/seed.sql) and [base query](https://github.com/kubarozwadowski/Crescit/blob/main/examples/tickets/base.sql).
 - Supply one read-only `SELECT` per query file. Both run as a dedicated reader against the same dataset. For small, deterministically ordered results, set `expected_rows` to check the count and compare returned values before timing. Omit it to skip fetching results.
 - Choose strictly increasing positive row counts. Each side gets one warm-up followed by `repetitions` timed executions (default 6), alternating which side goes first.
 - `statement_timeout_ms` limits individual query executions (default 10,000). `total_timeout_s` budgets startup, setup and trials (default 120). Allow extra time for container cleanup.
 
 ## What changes at scale?
 
-The [original order query](examples/order_history/base.sql) compares an indexed integer customer ID with an integer. The [changed query](examples/order_history/changed.sql) casts the column to text. The [seed script](examples/order_history/seed.sql) gives customer 42 ten orders and grows only the other customers' data. Both versions returned the same ten orders at each scale.
+The [original order query](https://github.com/kubarozwadowski/Crescit/blob/main/examples/order_history/base.sql) compares an indexed integer customer ID with an integer. The [changed query](https://github.com/kubarozwadowski/Crescit/blob/main/examples/order_history/changed.sql) casts the column to text. The [seed script](https://github.com/kubarozwadowski/Crescit/blob/main/examples/order_history/seed.sql) gives customer 42 ten orders and grows only the other customers' data. Both versions returned the same ten orders at each scale.
 
 One local run produced these PostgreSQL execution times in milliseconds. Crescit flags a slowdown when the candidate median exceeds the original by at least **both 25% and 10 ms**.
 
@@ -141,7 +148,7 @@ The base query used `orders_customer_idx` at every size. At one million orders i
 
 Run `python scripts/calibrate.py` with Docker running. It starts 20 disposable PostgreSQL containers in sequence, ten for each direction of the order-history comparison. Every run includes an unchanged control. The forward control repeats an indexed lookup and the reverse control repeats a sequential scan.
 
-The pilot looks for no false alerts or missing controls, no incomplete runs, at least nine detections confined to the largest scale, and ten clean faster runs. It writes individual JSON reports and `results/calibration/summary.json` locally. Hardware and load can change the results. The [saved timings](tests/fixtures/order_history_ms.json) let `python -m pytest tests/test_detector.py` replay the local measurements without starting Docker.
+The pilot looks for no false alerts or missing controls, no incomplete runs, at least nine detections confined to the largest scale, and ten clean faster runs. It writes individual JSON reports and `results/calibration/summary.json` locally. Hardware and load can change the results. The [saved timings](https://github.com/kubarozwadowski/Crescit/blob/main/tests/fixtures/order_history_ms.json) let `python -m pytest tests/test_detector.py` replay the local measurements without starting Docker.
 
 In the recorded PostgreSQL 18.6 pilot, all 10 slowdowns appeared only at one million rows, all 10 reversed comparisons passed, and all 20 controls stayed quiet. At one million rows the median difference across runs was +18.91 ms for the slowdown and −19.91 ms for the faster query. The same data appears in `results/calibration/order_history_ms.json` after a local pilot. This is one synthetic workload on one machine. The noise limits are provisional and need validation on CI runners.
 
@@ -153,3 +160,7 @@ python -m pytest -m 'not docker'  # unit tests only
 python -m pytest                 # includes Docker integration tests
 ruff check .
 ```
+
+## License
+
+Crescit is distributed under the [MIT License](https://github.com/kubarozwadowski/Crescit/blob/main/LICENSE).

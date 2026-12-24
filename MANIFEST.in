@@ -1,0 +1,3 @@
+recursive-include examples *.sql *.toml *.py
+include scripts/calibrate.py
+recursive-include tests *.py *.json
